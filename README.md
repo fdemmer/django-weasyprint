@@ -101,25 +101,46 @@ def simple_function_view(request):
     return WeasyTemplateResponse(request, 'example.html', context={})
 ```
 
+To render a PDF outside a view, give the worker access to the templates,
+static files and the same storage as the web app. For example, with Celery:
+
 ```python
 # tasks.py
+from uuid import uuid4
+
+import weasyprint
 from celery import shared_task
+from django.core.files.base import ContentFile
+from django.core.files.storage import default_storage
 from django.template.loader import render_to_string
 
 from django_weasyprint.utils import DjangoURLFetcher
 
 @shared_task
-def generate_pdf(filename='mymodel.pdf'):
+def generate_pdf():
     weasy_html = weasyprint.HTML(
         string=render_to_string('mymodel.html'),
         url_fetcher=DjangoURLFetcher(),
         base_url='file://',
     )
-    weasy_html.write_pdf(filename)
+    name = f'reports/{uuid4().hex}.pdf'
+    return default_storage.save(name, ContentFile(weasy_html.write_pdf()))
 ```
+
+Queue the task with `result = generate_pdf.delay()`. With [Django Tasks] on
+Django 6.0+, use `from django.tasks import task` and `@task` in place of
+Celery's import and decorator, then call `result = generate_pdf.enqueue()`.
+Django runs tasks inline by default, so configure a backend with a worker.
+
+If the backend stores results, keep `result.id` on the report record. After
+the task succeeds, use the name it returned (`result.result` in Celery or
+`result.return_value` in Django Tasks). Storage can change the filename.
+Open it with `default_storage.open(name, 'rb')`. Keep sensitive PDFs in private
+storage and check access before serving them.
 
 ```html
 <!-- mymodel.html -->
+{% load static %}
 <!doctype html>
 <html>
     <head>
@@ -162,6 +183,7 @@ See [CHANGELOG.md]
 
 [pip]: https://pip.pypa.io/en/stable/quickstart
 [Django]: https://www.djangoproject.com
+[Django Tasks]: https://docs.djangoproject.com/en/stable/topics/tasks/
 [WeasyPrint]: http://weasyprint.org
 [pydyf]: https://doc.courtbouillon.org/pydyf/stable/
 [weasyprint.HTML]: https://doc.courtbouillon.org/weasyprint/stable/api_reference.html?highlight=base_url#weasyprint.HTML
